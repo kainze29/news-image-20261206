@@ -8,6 +8,7 @@ the copy so a human can sanity-check the result.
 """
 
 from pathlib import Path
+import os
 import sys
 
 JPEG_SOI = b"\xff\xd8"
@@ -74,8 +75,10 @@ def main() -> int:
         raise ValueError(
             f"expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}, got {width}x{height}"
         )
-    target = here / "entry.png"
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    target = Path(output_dir, "entry.png") if output_dir else here / "entry.png"
     target.write_bytes(payload)
+    os.chmod(target, 0o644)
     print(f"wrote {target.name}: {len(payload)} bytes")
     return 0
 
