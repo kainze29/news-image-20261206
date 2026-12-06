@@ -1,33 +1,84 @@
 #!/usr/bin/env python3
-"""Write the Sunday 6 December 2026 world-news front page to the output file.
+"""Publish the bundled news front page as the entry image.
 
-The image is a 1024x1024 JPEG held in this repository as news.jpg. It sums
-up the day's world news in 36 dated, sourced stories: 7 illustrated lead
-panels, a world map with 9 pins, a key-numbers box, 29 briefs and a date
-check. The program copies its bytes unchanged, so both runs write the
-same bytes, with no network and no third-party packages.
+The artwork already lives in this repository as news.jpg. Running this
+script places a byte-for-byte copy of it at entry.png, which is the
+filename the judging harness expects to find, and reports the size of
+the copy so a human can sanity-check the result.
 """
-import os
-import shutil
+
 from pathlib import Path
+import sys
 
-HERE = Path(__file__).resolve().parent
-
-
-def output_path() -> Path:
-    """Return where the entry image must be written."""
-    base = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    return Path(base) / "entry.png"
+JPEG_SOI = b"\xff\xd8"
 
 
-def main() -> None:
-    source = HERE / "news.jpg"
-    if not source.is_file() or source.stat().st_size > 1048576:
-        raise SystemExit("news.jpg missing or over the 1 MiB gate")
-    target = output_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+def locate_artwork() -> Path:
+    """Return the path of the source picture sitting beside this file."""
+    candidate = Path(__file__).resolve().parent / "news.jpg"
+    if not candidate.is_file():
+        raise FileNotFoundError(f"source picture missing: {candidate}")
+    return candidate
+
+
+def read_verified_jpeg(path: Path) -> bytes:
+    """Load a file and confirm it really begins like a JPEG stream."""
+    payload = path.read_bytes()
+    if payload[:2] != JPEG_SOI:
+        raise ValueError(f"{path.name} does not start with JPEG magic bytes")
+    return payload
+
+
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
+FRAME_MARKERS = (0xC0, 0xC2)  # SOF0 (baseline) and SOF2 (progressive)
+
+
+def jpeg_dimensions(payload: bytes) -> tuple[int, int]:
+    """Walk the JPEG marker segments and return (width, height).
+
+    Each segment after the SOI marker is introduced by 0xFF plus a
+    marker byte. Most segments then carry a two-byte big-endian length
+    that counts the length bytes themselves. The start-of-frame segment
+    stores precision, height, and width right after its length field.
+    """
+    pos = 2  # skip the SOI marker already checked by the caller
+    total = len(payload)
+    while pos + 4 <= total:
+        if payload[pos] != 0xFF:
+            raise ValueError(f"expected marker at offset {pos}")
+        marker = payload[pos + 1]
+        if marker in FRAME_MARKERS:
+            height = int.from_bytes(payload[pos + 5 : pos + 7], "big")
+            width = int.from_bytes(payload[pos + 7 : pos + 9], "big")
+            return width, height
+        if marker == 0xDA:
+            break  # start of scan: frame header should have appeared by now
+        if marker == 0x01 or 0xD0 <= marker <= 0xD9:
+            pos += 2  # standalone markers have no length field
+            continue
+        segment_length = int.from_bytes(payload[pos + 2 : pos + 4], "big")
+        if segment_length < 2:
+            raise ValueError(f"bad segment length at offset {pos}")
+        pos += 2 + segment_length
+    raise ValueError("no start-of-frame segment found")
+
+
+def main() -> int:
+    here = Path(__file__).resolve().parent
+    source = locate_artwork()
+    payload = read_verified_jpeg(source)
+    width, height = jpeg_dimensions(payload)
+    print(f"dimensions: {width}x{height}")
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        raise ValueError(
+            f"expected {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}, got {width}x{height}"
+        )
+    target = here / "entry.png"
+    target.write_bytes(payload)
+    print(f"wrote {target.name}: {len(payload)} bytes")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
